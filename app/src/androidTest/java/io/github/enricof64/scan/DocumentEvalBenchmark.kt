@@ -168,6 +168,7 @@ class DocumentEvalBenchmark {
                 record.put("hyBranch", hyd.branch)
                     .put("hyCannySup", hyd.cannySupport)
                     .put("hyLearnedSup", hyd.learnedSupport)
+                    .put("hyBgEdgeFrac", hyd.bgEdgeFrac)
                 if (hyQuad == null) {
                     record.put("hyOk", false)
                 } else {

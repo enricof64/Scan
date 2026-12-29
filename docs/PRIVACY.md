@@ -15,6 +15,11 @@ offline.
 
 ## The optional feedback upload
 
+> Status (2026-12-29): this feature is **kept OFF** — the switch defaults to
+> false (`DEFAULT_FEEDBACK_UPLOAD_ENABLED`) and nothing is sent unless a user
+> turns it on. It lives outside the scan engine (`docs/ENGINE.md`) and must
+> not be carried into any host application that embeds the engine.
+
 Settings contains a single switch — *"Send pictures to our servers so we can
 use them to improve our application"* — which is **off by default**. If and
 only if you turn it on:
