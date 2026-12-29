@@ -7,6 +7,20 @@ command — see [EVALUATION.md](EVALUATION.md)).
 
 ## Plan A — flip the F6 hybrid to the production default (2026-11-14)
 
+**Status (2026-12-29).** Lever 1 is IMPLEMENTED but not calibrated or
+flipped: `ScanPipeline.shouldConsultLearned` (pure, unit-tested),
+`bgEdgeFrac` measured only for doubtful quads (`edgeEvidenceOf`, one
+fill + dilate + countNonZero on the existing edge union), new branch
+`canny-bg-rich`, and `hyBgEdgeFrac` logged per image by
+`DocumentEvalBenchmark`. `BG_EDGE_GATE` ships at 1.0 (= off, behaviour
+byte-identical to F6) because the calibration needs the 64-image corpus on
+a device, and neither was available in the session that wrote this. To
+finish: run the benchmark once, read `hyBgEdgeFrac` for the doubtful images,
+set `BG_EDGE_GATE` between the wins and the non-wins (candidate 0.01), re-run
+rules 1-3, then flip the learned toggle default. If separation is not clean,
+drop the lever (see below). Criterion 4 (extra real photos) still open.
+OCR on device (PR #10) was closed: OCR stays server-side for the host product.
+
 **Context.** The tuned F6 hybrid passes every quality rule of the F6
 pre-declared check with zero per-image regressions and 3 wins
 (cc_12 0.226→0.890, syn_photo_page_22 0.105→0.929,

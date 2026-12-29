@@ -173,6 +173,43 @@ object ScanPipeline {
     const val HYBRID_LEARNED_MIN_SUPPORT = 0.90
 
     /**
+     * Plan A lever 1 ("flat background" gate): when the area OUTSIDE the
+     * Canny quad (beyond a [BG_BAND_PX] band at work size) is edge-rich
+     * (desk, cloth, clutter), the learned second opinion historically lost
+     * or tied, so it is skipped. A quad is consulted only when
+     * `bgEdgeFrac <= BG_EDGE_GATE`.
+     *
+     * UNCALIBRATED: the plan's candidate is 0.01, but it must be calibrated
+     * on the doubtful corpus images (one device run, log `hyBgEdgeFrac`)
+     * before it may bite. 1.0 means "gate off" (bgEdgeFrac is a fraction,
+     * never above 1.0), which keeps the hybrid byte-identical to F6.
+     */
+    const val BG_EDGE_GATE = 1.0
+
+    /** Width (work-size px) of the ignored band around the quad perimeter. */
+    const val BG_BAND_PX = 12
+
+    /** Below this outside-area fraction of the frame the quad is full-bleed
+     *  and there is no background to judge: the gate abstains (consults). */
+    const val BG_MIN_OUTSIDE_FRAC = 0.01
+
+    /**
+     * Pure decision: should the learned detector be consulted for a Canny
+     * quad with this perimeter [cannySupport] and background edge density
+     * [bgEdgeFrac] (null = not measured -> do not block)? Unit-tested.
+     */
+    fun shouldConsultLearned(
+        cannySupport: Double,
+        bgEdgeFrac: Double?,
+        cannyGate: Double = HYBRID_CANNY_GATE,
+        bgGate: Double = BG_EDGE_GATE,
+    ): Boolean {
+        if (cannySupport >= cannyGate) return false
+        if (bgEdgeFrac != null && bgEdgeFrac > bgGate) return false
+        return true
+    }
+
+    /**
      * Returns TL, TR, BR, BL corner coordinates in source-bitmap space, or
      * null. [LearnedStrategy.OFF] (default) is byte-identical to the
      * historic Canny-only path. [LearnedStrategy.LEARNED_FIRST] (F5) tries
@@ -210,10 +247,12 @@ object ScanPipeline {
      */
     data class HybridDecision(
         val quad: FloatArray?,
-        /** canny-fast | canny-keep | learned-win | learned-only | none */
+        /** canny-fast | canny-bg-rich | canny-keep | learned-win | learned-only | none */
         val branch: String,
         val cannySupport: Double?,
         val learnedSupport: Double?,
+        /** Plan A lever 1: edge density outside the Canny quad (null when not measured). */
+        val bgEdgeFrac: Double? = null,
     )
 
     fun hybridDetect(src: Bitmap): HybridDecision {
@@ -225,15 +264,19 @@ object ScanPipeline {
             }
             return HybridDecision(learned, "learned-only", null, learned?.let { edgeSupportOf(it, src) })
         }
-        val cannySup = edgeSupportOf(canny, src)
+        val ev = edgeEvidenceOf(canny, src) { it < HYBRID_CANNY_GATE }
+        val cannySup = ev.support
         if (cannySup >= HYBRID_CANNY_GATE) {
-            return HybridDecision(canny, "canny-fast", cannySup, null)
+            return HybridDecision(canny, "canny-fast", cannySup, null, ev.bgEdgeFrac)
+        }
+        if (!shouldConsultLearned(cannySup, ev.bgEdgeFrac)) {
+            return HybridDecision(canny, "canny-bg-rich", cannySup, null, ev.bgEdgeFrac)
         }
         val learned = runCatching { learnedDetector?.invoke(src) }.getOrNull()
         val learnedSup = learned?.let { edgeSupportOf(it, src) }
         val picked = hybridPick(canny, learned, cannySup, learnedSup ?: 0.0, src.width, src.height)
         val branch = if (learned != null && picked === learned) "learned-win" else "canny-keep"
-        return HybridDecision(picked, branch, cannySup, learnedSup)
+        return HybridDecision(picked, branch, cannySup, learnedSup, ev.bgEdgeFrac)
     }
 
     /**
@@ -273,8 +316,19 @@ object ScanPipeline {
      * page, and this pass runs on every doubtful image, so it must stay
      * cheap.
      */
-    fun edgeSupportOf(quad: FloatArray, src: Bitmap): Double {
-        if (!OpenCVLoader.initLocal()) return 0.0
+    fun edgeSupportOf(quad: FloatArray, src: Bitmap): Double =
+        edgeEvidenceOf(quad, src).support
+
+    /** Perimeter support plus the background edge density, measured only when
+     *  [backgroundIf] (given the support) says it is needed (doubtful quads). */
+    data class EdgeEvidence(val support: Double, val bgEdgeFrac: Double?)
+
+    fun edgeEvidenceOf(
+        quad: FloatArray,
+        src: Bitmap,
+        backgroundIf: ((support: Double) -> Boolean)? = null,
+    ): EdgeEvidence {
+        if (!OpenCVLoader.initLocal()) return EdgeEvidence(0.0, null)
         val rgba = Mat()
         org.opencv.android.Utils.bitmapToMat(src, rgba)
         val scale = workScale(src.width, src.height)
@@ -307,10 +361,44 @@ object ScanPipeline {
         }
         val qw = DoubleArray(quad.size) { quad[it].toDouble() * scale }
         val sups = sideSupports(qw, union)
+        val support = if (sups.isEmpty()) 0.0 else sups.average()
+        val bg = if (backgroundIf?.invoke(support) == true) backgroundEdgeFrac(qw, union) else null
         gray.release()
         grayC.release()
         union.release()
-        return if (sups.isEmpty()) 0.0 else sups.average()
+        return EdgeEvidence(support, bg)
+    }
+
+    /**
+     * Fraction of edge pixels in the area outside the quad, ignoring a
+     * [BG_BAND_PX] band around its perimeter (the page border itself and
+     * its shadow). One fill + one dilate + one countNonZero on the edge
+     * union already built for the support pass. Full-bleed quads (almost no
+     * outside area) return 0.0: nothing to judge, so the gate abstains.
+     */
+    private fun backgroundEdgeFrac(quadWork: DoubleArray, union: Mat): Double {
+        val mask = Mat.zeros(union.size(), org.opencv.core.CvType.CV_8UC1)
+        val pts = MatOfPoint(*Array(4) { org.opencv.core.Point(quadWork[it * 2], quadWork[it * 2 + 1]) })
+        Imgproc.fillConvexPoly(mask, pts, Scalar(255.0))
+        pts.release()
+        val k = 2 * BG_BAND_PX + 1
+        Imgproc.dilate(mask, mask, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(k.toDouble(), k.toDouble())))
+        val outside = Mat()
+        Core.bitwise_not(mask, outside)
+        val outsideArea = Core.countNonZero(outside).toDouble()
+        val total = union.rows().toDouble() * union.cols()
+        val frac = if (outsideArea < BG_MIN_OUTSIDE_FRAC * total) {
+            0.0
+        } else {
+            val bgEdges = Mat()
+            Core.bitwise_and(union, outside, bgEdges)
+            val e = Core.countNonZero(bgEdges).toDouble()
+            bgEdges.release()
+            e / outsideArea
+        }
+        mask.release()
+        outside.release()
+        return frac
     }
 
     /**

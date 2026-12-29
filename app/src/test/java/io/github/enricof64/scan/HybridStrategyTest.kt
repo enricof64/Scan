@@ -100,4 +100,42 @@ class HybridStrategyTest {
         assertTrue(ScanPipeline.HYBRID_LEARNED_MIN_SUPPORT > ScanPipeline.HYBRID_CANNY_GATE)
         assertTrue(ScanPipeline.HYBRID_LEARNED_MIN_SUPPORT <= 1.0)
     }
+
+    // --- Plan A lever 1: flat-background gate (pure decision) ---
+
+    @Test
+    fun `gate ships disabled until calibrated so the hybrid is unchanged`() {
+        // bgEdgeFrac is a fraction (<= 1.0): at BG_EDGE_GATE = 1.0 nothing is blocked.
+        assertTrue(ScanPipeline.shouldConsultLearned(0.30, 1.0))
+        assertTrue(ScanPipeline.shouldConsultLearned(0.30, 0.5))
+    }
+
+    @Test
+    fun `strong Canny support never consults`() {
+        assertTrue(!ScanPipeline.shouldConsultLearned(0.80, 0.0))
+        assertTrue(!ScanPipeline.shouldConsultLearned(0.95, null))
+    }
+
+    @Test
+    fun `doubtful quad on a flat background consults`() {
+        assertTrue(ScanPipeline.shouldConsultLearned(0.40, 0.002, bgGate = 0.01))
+        assertTrue(ScanPipeline.shouldConsultLearned(0.40, 0.01, bgGate = 0.01))
+    }
+
+    @Test
+    fun `doubtful quad on an edge-rich background skips the learned detector`() {
+        assertTrue(!ScanPipeline.shouldConsultLearned(0.40, 0.05, bgGate = 0.01))
+    }
+
+    @Test
+    fun `unmeasured background never blocks`() {
+        assertTrue(ScanPipeline.shouldConsultLearned(0.40, null, bgGate = 0.01))
+    }
+
+    @Test
+    fun `background gate constants are sane`() {
+        assertTrue(ScanPipeline.BG_EDGE_GATE in 0.0..1.0)
+        assertTrue(ScanPipeline.BG_BAND_PX > 0)
+        assertTrue(ScanPipeline.BG_MIN_OUTSIDE_FRAC in 0.0..0.5)
+    }
 }
